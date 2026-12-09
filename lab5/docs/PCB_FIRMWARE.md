@@ -29,3 +29,5 @@ The rear commissioning image keeps the H-bridge disabled. Closed-loop wheel cont
 ## December 9 hardware check
 
 We programmed and verified the front commissioning image on U50 through J501. After software reset, two SWD reads showed the scheduler tick increasing, the PLL running from the internal oscillator, both local CAN controllers initialized, and the steering output low with a zero timer compare value. The servo and motor loads were disconnected. Bus traffic and actuator response require separate tests.
+
+We then read a different chip ID through J601, backed up U60, and programmed the rear image. Flash read-back passed. After reset, two SWD reads showed the scheduler advancing and both rear CAN controllers initialized. The MCU read both motor enables and all four direction pins low, with zero compare values on both PWM timers.
