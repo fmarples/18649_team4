@@ -1,0 +1,126 @@
+/* Team 4 fabricated PCB, STM32F401RET6. Both zones share these signal assignments. */
+#include <zephyr/dt-bindings/gpio/gpio.h>
+#include <zephyr/dt-bindings/pwm/pwm.h>
+
+/ {
+	chosen {
+		zephyr,console = &usart6;
+		zephyr,shell-uart = &usart6;
+		zephyr,code-partition = &team4_app;
+	};
+
+	aliases {
+		can-a = &can_a;
+		can-b = &can_b;
+		/delete-property/ pwm-led0;
+	};
+
+	zephyr,user {
+		can-rx-a-gpios = <&gpioc 2 GPIO_ACTIVE_HIGH>;
+		can-rx-b-gpios = <&gpioc 3 GPIO_ACTIVE_HIGH>;
+		can-tx-a-gpios = <&gpioa 0 GPIO_ACTIVE_HIGH>;
+		can-tx-b-gpios = <&gpioa 1 GPIO_ACTIVE_HIGH>;
+		degraded-a-gpios = <&gpiob 0 GPIO_ACTIVE_HIGH>;
+		degraded-b-gpios = <&gpiob 1 GPIO_ACTIVE_HIGH>;
+		error-gpios = <&gpioc 0 GPIO_ACTIVE_HIGH>;
+		steer-task-gpios = <&gpioc 1 GPIO_ACTIVE_HIGH>;
+		pwm-set-gpios = <&gpiob 9 GPIO_ACTIVE_HIGH>;
+		dir-a-gpios = <&gpiob 10 GPIO_ACTIVE_HIGH>;
+		pid-gpios = <&gpioc 9 GPIO_ACTIVE_HIGH>;
+		relay-tx-gpios = <&gpioc 6 GPIO_ACTIVE_HIGH>;
+		task-probe-gpios = <&gpioc 8 GPIO_ACTIVE_HIGH>;
+		test-button-gpios = <&gpioc 13 GPIO_ACTIVE_LOW>;
+	};
+};
+
+/* On the PCB the debugger supplies no clock. 16 MHz HSI / 16 * 336 / 4 = 84 MHz. */
+&clk_hsi { status = "okay"; };
+&clk_hse {
+	/delete-property/ hse-bypass;
+	status = "disabled";
+};
+&pll {
+	clocks = <&clk_hsi>;
+	div-m = <16>;
+	mul-n = <336>;
+	div-p = <4>;
+	div-q = <7>;
+};
+
+&green_led_2 {
+	gpios = <&gpioa 15 GPIO_ACTIVE_HIGH>;
+	label = "Zone status";
+};
+
+/* Disable unused Nucleo peripherals that would otherwise drive real PCB nets. */
+&usart1 { status = "disabled"; };  /* PB6 is CAN A select */
+&usart2 { status = "disabled"; };  /* PA2 and PA3 are sense inputs */
+&i2c1 { status = "disabled"; };    /* PB8 and PB9 are lamp/marker pins */
+&i2c3 { status = "disabled"; };
+&spi2 { status = "disabled"; };    /* PB12..PB15 are encoder/bridge pins */
+&adc1 { status = "disabled"; };    /* Nucleo default maps ADC to PA0, a marker */
+&timers2 { status = "disabled"; };
+&pwm2 { status = "disabled"; };
+/delete-node/ &{/pwmleds};
+&{/gpio_keys} { status = "disabled"; }; /* application handles self-test directly */
+
+&usart6 {
+	pinctrl-0 = <&usart6_tx_pa11 &usart6_rx_pa12>;
+	pinctrl-names = "default";
+	current-speed = <115200>;
+	status = "okay";
+};
+
+/* Local MCP2515s run from independent 16 MHz crystals. CS0 is bus A in both zones. */
+&spi1 {
+	status = "okay";
+	pinctrl-0 = <&spi1_sck_pa5 &spi1_miso_pa6 &spi1_mosi_pa7>;
+	pinctrl-names = "default";
+	cs-gpios = <&gpiob 6 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>,
+	           <&gpioc 7 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+	can_a: mcp2515@0 {
+		compatible = "microchip,mcp2515";
+		reg = <0>;
+		spi-max-frequency = <10000000>;
+		int-gpios = <&gpioa 10 GPIO_ACTIVE_LOW>;
+		osc-freq = <16000000>;
+	};
+	can_b: mcp2515@1 {
+		compatible = "microchip,mcp2515";
+		reg = <1>;
+		spi-max-frequency = <10000000>;
+		int-gpios = <&gpiob 5 GPIO_ACTIVE_LOW>;
+		osc-freq = <16000000>;
+	};
+};
+
+/* TIM1 sees 84 MHz: prescale to 1 us ticks. CH2 drives PA9 in both zones. */
+&timers1 {
+	status = "okay";
+	st,prescaler = <83>;
+	team4_pwm1: pwm {
+		status = "okay";
+		pinctrl-0 = <&tim1_ch2_pa9>;
+		pinctrl-names = "default";
+	};
+};
+
+&iwdg { status = "okay"; };
+
+/* Each bare MCU boots directly from flash. The upper 256 KiB stays with Raft. */
+&flash0 {
+	/delete-node/ partitions;
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		team4_app: partition@0 {
+			label = "application";
+			reg = <0x00000 0x40000>;
+		};
+		lab5_storage: partition@40000 {
+			label = "lab5-raft";
+			reg = <0x40000 0x40000>;
+		};
+	};
+};

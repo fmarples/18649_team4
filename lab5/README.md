@@ -40,6 +40,8 @@ The first command installs host-test dependencies. The second compiles the **sam
 
 ## Nucleo build profiles
 
+For the two STM32s soldered onto the Team 4 PCB, use the [PCB firmware configurations](docs/PCB_FIRMWARE.md). The breadboard PWM pins below connect to different circuits on the fabricated board.
+
 Use the team's Zephyr **4.3.0** checkout, matching CMSIS/STM32 modules, and Zephyr SDK **0.17.4**. Set `ZEPHYR_BASE`, `ZEPHYR_SDK_INSTALL_DIR`, and `ZEPHYR_TOOLCHAIN_VARIANT=zephyr` in the build shell. Run from the configured Zephyr workspace, replacing `<repo>` with the checkout path:
 
 ```sh

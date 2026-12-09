@@ -1,8 +1,8 @@
 /*
  * Lab 3 Part 5 demo for NUCLEO-F401RE zones N2 (front) and N3 (rear).
  * Build once per zone with prj_n2.conf or prj_n3.conf; see ../README.md.
- * Outputs are LEDs, GPIO test points and one PWM test point (SRV on N2,
- * PWM_OUT on N3). No H-bridge or servo driver is assumed to be connected.
+ * On the Nucleo, PWM outputs are bench test points. The Team 4 PCB overlays
+ * select physical outputs, which start inactive. Rear propulsion stays disabled.
  *
  * Thread priorities (lower number runs first; the MCP2515 driver's RX/INT
  * threads are cooperative and run above all of these):
@@ -49,6 +49,18 @@
 #define ACTUATOR_PERIOD PWM_USEC(100) /* 10 kHz, as the Lab 2 motor bench */
 #endif
 
+#define USER_NODE DT_PATH(zephyr_user)
+#define PCB_FRONT DT_NODE_HAS_PROP(USER_NODE, team4_pcb_front)
+#define PCB_REAR DT_NODE_HAS_PROP(USER_NODE, team4_pcb_rear)
+#define TEAM4_PCB (PCB_FRONT || PCB_REAR)
+
+BUILD_ASSERT(!PCB_FRONT || IS_ENABLED(CONFIG_LAB3_ZONE_N2), "Front PCB requires N2 firmware");
+BUILD_ASSERT(!PCB_REAR || IS_ENABLED(CONFIG_LAB3_ZONE_N3), "Rear PCB requires N3 firmware");
+BUILD_ASSERT(!TEAM4_PCB || !IS_ENABLED(CONFIG_LAB3_SWAP_CAN_AB),
+             "The PCB has fixed CAN A/B wiring; remove the Nucleo swap_ab override");
+BUILD_ASSERT(!IS_ENABLED(CONFIG_LAB6_PCB_STEERING) || PCB_FRONT,
+             "Physical steering requires the Team 4 front PCB overlay");
+
 #define DEBOUNCE_MS 2
 #define SINGLE_PRESS_MS 50       /* R2.5: presses less than 50 ms apart are one press */
 #define DOUBLE_PRESS_MS 500      /* student clarification: double press within 500 ms */
@@ -74,6 +86,13 @@ static const struct gpio_dt_spec can_int[2] = {
 static const struct gpio_dt_spec test_button =
     GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), test_button_gpios);
 static const struct pwm_dt_spec actuator_pwm = PWM_DT_SPEC_GET(DT_PATH(zephyr_user));
+#if PCB_REAR
+static const struct pwm_dt_spec right_enable = PWM_DT_SPEC_GET_BY_IDX(USER_NODE, 1);
+BUILD_ASSERT(DT_PROP_LEN(USER_NODE, motor_in_gpios) == 4, "L298 needs four direction inputs");
+static const struct gpio_dt_spec motor_directions[] = {
+    DT_FOREACH_PROP_ELEM_SEP(USER_NODE, motor_in_gpios, GPIO_DT_SPEC_GET_BY_IDX, (,))
+};
+#endif
 static const struct device *const watchdog_dev = DEVICE_DT_GET(DT_NODELABEL(iwdg));
 
 /* dispatch_cycles: cycle count when dispatch took the item (the CAN_RX_x toggle). */
@@ -101,6 +120,10 @@ static bool zone_error = true;
  * the system error state: N2 then holds steering instead of tracking it. */
 static bool zone_failed = true;
 static struct lab3_ctrl command;
+#ifdef CONFIG_LAB6_PCB_STEERING
+#define PCB_STEERING_TIMEOUT_MS 100U
+static int64_t ctrl_deadline_ms;
+#endif
 static uint8_t blink_mode, blink_phase;
 static bool blink_seen;
 static uint32_t blink_ms, blink_count;
@@ -316,7 +339,7 @@ static void can_state_callback(const struct device *dev, enum can_state state,
     atomic_inc(&can_state_changes[bus]);
 }
 
-static void handle_ctrl(const struct can_frame *f) {
+static void handle_ctrl(const struct can_frame *f, uint32_t received_ms) {
     struct lab3_ctrl c;
     if (!lab3_ctrl_decode(f, &c)) {
         bad_input(FAULT_BAD_CTRL);
@@ -324,10 +347,23 @@ static void handle_ctrl(const struct can_frame *f) {
     }
     k_mutex_lock(&state_lock, K_FOREVER);
     command = c;
+#ifdef CONFIG_LAB6_PCB_STEERING
+    int64_t now_ms = k_uptime_get();
+    uint32_t queued_ms = (uint32_t)now_ms - received_ms;
+    ctrl_deadline_ms = now_ms + PCB_STEERING_TIMEOUT_MS - queued_ms;
+#else
+    ARG_UNUSED(received_ms);
+#endif
     zone_monitor_ctrl(&monitor);
     k_mutex_unlock(&state_lock);
+#ifdef CONFIG_LAB6_PCB_STEERING
+    /* Publish the updated health before scheduling physical motion. */
+    refresh_state();
+    k_sem_give(&actuator_wake);
+#else
     k_sem_give(&actuator_wake);
     refresh_state(); /* the first fresh CTRL may end the error state */
+#endif
 }
 
 static void handle_fault(const struct can_frame *f) {
@@ -382,7 +418,7 @@ static void dispatch(const struct rx_item *item) {
 #endif
     switch (f->id) {
     case ID_CTRL:
-        handle_ctrl(f);
+        handle_ctrl(f, item->received_ms);
         break;
     case ID_BLINK:
         k_mutex_lock(&state_lock, K_FOREVER);
@@ -479,6 +515,32 @@ static void relay_thread(void *a, void *b, void *c) {
 K_THREAD_DEFINE(relay_tid, 1536, relay_thread, NULL, NULL, NULL, 2, 0, 0);
 #endif
 
+#ifdef CONFIG_LAB6_PCB_STEERING
+/* The PCB can drive a real servo. Stop sending pulses on a stale input or a
+ * system fault, even if other traffic continues and no more CTRL frames arrive. */
+static void actuator_thread(void *a, void *b, void *c) {
+    ARG_UNUSED(a);
+    ARG_UNUSED(b);
+    ARG_UNUSED(c);
+    wait_ready();
+    k_timeout_t next_check = K_FOREVER;
+    while (true) {
+        k_sem_take(&actuator_wake, next_check);
+        k_mutex_lock(&state_lock, K_FOREVER);
+        bool active = monitor.ctrl_seen && !zone_error && !zone_failed &&
+                      k_uptime_get() < ctrl_deadline_ms;
+        uint32_t pulse = active ? PWM_USEC(lab3_steering_pulse(command.steer)) : 0;
+        int rc = pwm_set_dt(&actuator_pwm, ACTUATOR_PERIOD, pulse);
+        next_check = active ? K_TIMEOUT_ABS_MS(ctrl_deadline_ms) : K_FOREVER;
+        k_mutex_unlock(&state_lock);
+        if (rc) {
+            (void)pwm_set_dt(&actuator_pwm, ACTUATOR_PERIOD, 0);
+            lab5_console_print("Front servo PWM fault; steering disabled until reset\n");
+            return;
+        }
+    }
+}
+#elif !TEAM4_PCB
 /* STEER (N2) / DRIVE (N3): apply the latest command or the error fail-safe.
  * N2: SRV follows CTRL, also in the system error state (R3); only when this
  * zone itself failed (own test press or isolation) does it hold the last pulse
@@ -519,7 +581,10 @@ static void actuator_thread(void *a, void *b, void *c) {
         lab3_task_end(T_STEER_DRIVE, start);
     }
 }
+#endif
+#if !TEAM4_PCB || defined(CONFIG_LAB6_PCB_STEERING)
 K_THREAD_DEFINE(actuator_tid, 1024, actuator_thread, NULL, NULL, NULL, 3, 0, 0);
+#endif
 
 /* How long after its global-time boundary each lamp phase change was seen, in
  * microseconds: all-time and per-diagnostic-window maxima, the count at or over
@@ -911,6 +976,54 @@ static int setup_watchdog(void) {
     return wdt_setup(watchdog_dev, 0);
 }
 
+#if TEAM4_PCB
+/* Two flashes for front, three for rear, including when CAN is unavailable.
+ * This LED identifies the executing image independently of network health. */
+static void pcb_status_thread(void *a, void *b, void *c) {
+    ARG_UNUSED(a);
+    ARG_UNUSED(b);
+    ARG_UNUSED(c);
+    const struct gpio_dt_spec status = GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios);
+    if (!gpio_is_ready_dt(&status) || gpio_pin_configure_dt(&status, GPIO_OUTPUT_INACTIVE))
+        return;
+    while (true) {
+        for (unsigned i = 0; i < MY_ZONE; i++) {
+            gpio_pin_set_dt(&status, 1);
+            k_sleep(K_MSEC(120));
+            gpio_pin_set_dt(&status, 0);
+            k_sleep(K_MSEC(160));
+        }
+        k_sleep(K_MSEC(900));
+    }
+}
+K_THREAD_DEFINE(pcb_status_tid, 768, pcb_status_thread, NULL, NULL, NULL, 10, 0, 0);
+
+static int setup_pcb_actuators(void) {
+    if (!pwm_is_ready_dt(&actuator_pwm))
+        return -ENODEV;
+    int rc = pwm_set_dt(&actuator_pwm, ACTUATOR_PERIOD, 0);
+#if PCB_REAR
+    /* Pull-downs hold both bridges off on reset. Until a fresh battery permit
+     * is available, no thread drives either enable or direction after setup. */
+    if (rc)
+        return rc;
+    if (!pwm_is_ready_dt(&right_enable))
+        return -ENODEV;
+    rc = pwm_set_dt(&right_enable, ACTUATOR_PERIOD, 0);
+    if (rc)
+        return rc;
+    for (unsigned i = 0; i < ARRAY_SIZE(motor_directions); ++i) {
+        if (!gpio_is_ready_dt(&motor_directions[i]))
+            return -ENODEV;
+        rc = gpio_pin_configure_dt(&motor_directions[i], GPIO_OUTPUT_INACTIVE);
+        if (rc)
+            return rc;
+    }
+#endif
+    return rc;
+}
+#endif
+
 int main(void) {
     uint32_t reset_cause = 0;
     if (hwinfo_get_reset_cause(&reset_cause) == 0) {
@@ -925,6 +1038,18 @@ int main(void) {
         return rc;
     }
     lab3_trace_set(TP_ERR, 1); /* power-up in error */
+#if TEAM4_PCB
+    rc = setup_pcb_actuators();
+    if (rc) {
+        lab5_console_print("PCB actuator GPIO/PWM setup failed: %d\n", rc);
+        return rc;
+    }
+#ifdef CONFIG_LAB6_PCB_STEERING
+    lab5_console_print("%s Team 4 PCB: servo enabled on fresh healthy controls\n", APP_NAME);
+#else
+    lab5_console_print("%s Team 4 PCB commissioning: actuator outputs inactive\n", APP_NAME);
+#endif
+#else
     if (!pwm_is_ready_dt(&actuator_pwm)) {
         lab5_console_print("PWM not ready\n");
         return -ENODEV;
@@ -933,6 +1058,7 @@ int main(void) {
     (void)pwm_set_dt(&actuator_pwm, ACTUATOR_PERIOD, ACTUATOR_PERIOD); /* braked */
 #else
     (void)pwm_set_dt(&actuator_pwm, ACTUATOR_PERIOD, 0); /* servo off */
+#endif
 #endif
     rc = setup_button();
     if (rc) {

@@ -65,10 +65,10 @@ struct log_row {
     uint8_t event, replay, pad[2];
 };
 static uint32_t log_drops;
-static const struct gpio_dt_spec pps = GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), pps_gpios);
-static const struct gpio_dt_spec leader_pin = GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), leader_gpios);
-static const struct gpio_dt_spec sync_pin = GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), sync_gpios);
-static const struct gpio_dt_spec ref_pin = GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), ref_rx_gpios);
+static const struct gpio_dt_spec pps = GPIO_DT_SPEC_GET_OR(DT_PATH(zephyr_user), pps_gpios, {0});
+static const struct gpio_dt_spec leader_pin = GPIO_DT_SPEC_GET_OR(DT_PATH(zephyr_user), leader_gpios, {0});
+static const struct gpio_dt_spec sync_pin = GPIO_DT_SPEC_GET_OR(DT_PATH(zephyr_user), sync_gpios, {0});
+static const struct gpio_dt_spec ref_pin = GPIO_DT_SPEC_GET_OR(DT_PATH(zephyr_user), ref_rx_gpios, {0});
 uint64_t lab5_raw_us(void) { return k_cyc_to_us_floor64(k_cycle_get_64()); }
 static bool flash_read_cb(void *ctx, uint32_t off, void *p, size_t n) {
     ARG_UNUSED(ctx);
@@ -150,6 +150,8 @@ int lab5_runtime_init(unsigned id, void (*send)(unsigned, const struct can_frame
                store.term, store.vote, store.length);
     const struct gpio_dt_spec *pins[] = {&pps, &leader_pin, &sync_pin, &ref_pin};
     for (unsigned i = 0; i < ARRAY_SIZE(pins); i++) {
+        if (!pins[i]->port)
+            continue; /* This PCB has no pad for the corresponding timing signal. */
         if (!gpio_is_ready_dt(pins[i]))
             return -ENODEV;
         rc = gpio_pin_configure_dt(pins[i], GPIO_OUTPUT_INACTIVE);
@@ -171,7 +173,10 @@ int lab5_runtime_init(unsigned id, void (*send)(unsigned, const struct can_frame
 void lab5_ready(void) { k_sem_give(&ready); }
 /* The PPS pin, driven from the lamp-edge thread so the pulse lands on the
  * whole second; this file's protocol thread only logs the PPS row. */
-void lab5_pps_set(bool on) { gpio_pin_set_dt(&pps, on); }
+void lab5_pps_set(bool on) {
+    if (pps.port)
+        gpio_pin_set_dt(&pps, on);
+}
 static void publish_blink(void) {
     unsigned hz = l5_agent_hazard_hz(&agent, lab5_raw_us());
     k_spinlock_key_t key = k_spin_lock(&blink_snap_lock);
@@ -206,7 +211,8 @@ bool lab5_runtime_receive(unsigned bus, const struct can_frame *f, uint64_t raw)
     bool used = l5_agent_receive(&agent, bus, &p, processed);
     agent.delay_us = delay;
     if (net_clock.samples != samples) {
-        gpio_pin_toggle_dt(&ref_pin);
+        if (ref_pin.port)
+            gpio_pin_toggle_dt(&ref_pin);
         uint64_t global = l5_global(&net_clock, lab5_raw_us());
         struct timespec t = {.tv_sec = (time_t)(global / 1000000),
                              .tv_nsec = (long)(global % 1000000) * 1000};
@@ -262,8 +268,10 @@ static void protocol_thread(void *a, void *b, void *c) {
             previous_health = reasons;
         }
         uint64_t global = l5_global(&net_clock, raw);
-        gpio_pin_set_dt(&leader_pin, raft.role == L5_LEADER && !agent.paused && !raft.failed);
-        gpio_pin_set_dt(&sync_pin, l5_agent_synced(&agent, raw));
+        if (leader_pin.port)
+            gpio_pin_set_dt(&leader_pin, raft.role == L5_LEADER && !agent.paused && !raft.failed);
+        if (sync_pin.port)
+            gpio_pin_set_dt(&sync_pin, l5_agent_synced(&agent, raw));
         if (global / 1000000 != last_second) {
             last_second = global / 1000000;
             struct pps_row row = {

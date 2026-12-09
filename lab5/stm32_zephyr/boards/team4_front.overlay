@@ -1,0 +1,11 @@
+#include "team4_pcb.dtsi"
+
+/ {
+	model = "18-649 Team 4 front steering U50";
+	zephyr,user {
+		team4-pcb-front;
+		front-left-gpios = <&gpioa 4 GPIO_ACTIVE_HIGH>;
+		front-right-gpios = <&gpiob 8 GPIO_ACTIVE_HIGH>;
+		pwms = <&team4_pwm1 2 PWM_MSEC(20) PWM_POLARITY_NORMAL>;
+	};
+};

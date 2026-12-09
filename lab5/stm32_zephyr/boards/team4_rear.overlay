@@ -1,0 +1,27 @@
+#include "team4_pcb.dtsi"
+
+/ {
+	model = "18-649 Team 4 rear drivetrain U60";
+	zephyr,user {
+		team4-pcb-rear;
+		rear-left-gpios = <&gpioc 4 GPIO_ACTIVE_HIGH>;
+		rear-right-gpios = <&gpioc 5 GPIO_ACTIVE_HIGH>;
+		/* L298 ENA, ENB. PB4 is a buffered encoder input on this PCB. */
+		pwms = <&team4_pwm1 2 PWM_USEC(100) PWM_POLARITY_NORMAL>,
+		       <&team4_pwm4 2 PWM_USEC(100) PWM_POLARITY_NORMAL>;
+		/* L298 IN1, IN2, IN3, IN4, in package signal order. */
+		motor-in-gpios = <&gpiob 13 GPIO_ACTIVE_HIGH>, <&gpiob 14 GPIO_ACTIVE_HIGH>,
+		                 <&gpiob 15 GPIO_ACTIVE_HIGH>, <&gpioc 10 GPIO_ACTIVE_HIGH>;
+	};
+};
+
+/* APB1 runs at 42 MHz with a divide-by-two prescaler; TIM4 receives 84 MHz. */
+&timers4 {
+	status = "okay";
+	st,prescaler = <83>;
+	team4_pwm4: pwm {
+		status = "okay";
+		pinctrl-0 = <&tim4_ch2_pb7>;
+		pinctrl-names = "default";
+	};
+};
