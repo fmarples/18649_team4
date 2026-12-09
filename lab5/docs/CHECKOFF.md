@@ -985,3 +985,49 @@ physical Pi power cycle watched on the dashboard. N2 leads term 20; log at
 350. Uncommitted.
 
 Remaining report evidence: measured drift ratio/correction and PPS jitter, FL/RL skew, handover phase, failover/brake latency, equal committed logs/network snapshots for the three body scenarios, and any unpassed limits. The three technical discussion sections have one-page limits. All team members need to explain quorum, votes/terms, commit versus append, pre-vote, phase versus rate correction, and discovery versus committed routing.
+
+## December 9 cloud mirror, physical Pi power cycle (bonus dry run)
+
+No wheel connected, so the cluster was in cockpit ERROR with 2 Hz hazards
+throughout; the bonus demonstration does not need wheel input. Before the
+pull the Pi led term 40 with all links up and the mirror current at 905.
+
+| Step | Result |
+|---|---|
+| Pi power pulled | Dashboard stale. N3 leader, term 41, one election; `NODE_1_DOWN` at 907 |
+| Both Nucleos lost power by accident, then restored | Both kept their histories; N3 leader, term 42, commit 908 |
+| Three `lab5 event`s with the Pi off | 909 `EVENT_N2`, 910 `EVENT_N3`, 911 `EVENT_N2` committed on both Nucleos |
+| Pi power restored | Pi rejoined as follower; N3 kept term 42. Mirror current again with 906–911 flagged replayed, in order, once each; then `NODE_1_UP` and both N1 links (912–914) live. ACK 914-0, no gap |
+| After the return | One clean set of entries (no NODE_1 flapping); `restarted_a/b` 0 on both Nucleos |
+
+**Limit found:** the dashboard's held-event count read 0 at every poll. The
+Pi publishes it once a second and had already caught up before the first
+heartbeat after its return, so the rise the handout asks the TA to see is
+not visible on the dashboard; no Nucleo console prints the count either.
+
+**Dashboard change (user's choice, cloud only):** `/api/state` now returns
+`last_replay`, the newest run of replayed entries among the 100 shown, and
+the page prints it as "Held during the last Pi outage, delivered as
+replayed: 3 events among 6 replayed entries (906–911)". The table shows the
+event name and a REPLAYED/live column, with replayed rows highlighted,
+instead of the raw payload. The live "Held events" count is unchanged. 135
+host tests pass; deployed to the VM and checked against this run's data.
+
+**N3 dropout the same morning (not explained).** About 24 minutes after the
+Nucleos' restart, N3, then leading term 42, went silent on both buses at
+once; the Pi took over in term 43. N3 stayed out for 148 s (global
+1426–1574 s), then NODE_3 went down and up 42 times in 51 s before settling;
+the log grew from 914 to 1,098. N3 did not reboot (uptime continuous) and
+counted 77/75 failed transmissions and 77/75 controller restarts on A/B.
+During the dropout the Pi's `bad_frame` count rose from 11 to 27,980 (error
+frames or frames failing the payload check, about 130 per second) and no N3
+heartbeat was accepted. The user did not pull any jumper. Both buses failing
+together with corrupt frames on the wire points at something N3's two CAN
+modules share (SPI lines, supply or ground), as with the October 23 loose
+wiring, but nothing was inspected. One more bus-B link bounce followed at
+2353 s. Stable since.
+
+Still not done: the scope capture with the uplink on against off. Evidence:
+ignored `logs/lab5/20261209-bonus-dryrun/run1-pi-return/` (mirror polls and
+both consoles). The newest-first entry table (`cloud/static/app.js`) is
+deployed to the VM. Uncommitted.

@@ -118,6 +118,29 @@ State and logs: `logs/lab5/session/state.json`, `launcher.log`, and a
 per-run folder with `proxy.log`; GUI input logs and crash reports stay in
 `logs/wheel-gui/`.
 
+### Bonus demo panel (cloud mirror)
+
+```sh
+pythonw lab5/demo_panel.pyw      # or double-click it; no console window
+```
+
+A small Tk window for the extra-credit demonstration, so nothing has to be
+typed while recording. Buttons: open the dashboard, queue a diagnostic EVENT
+on N2 or N3 (it sends `lab5 event` to that board's console), and stop or
+start the mirror's app container to show an uplink outage. Pulling the Pi's
+power stays a hand action. The top lines repeat the dashboard's state; the
+list shows both Nucleos' COMMIT lines, newest first, which keep arriving
+while the Pi is off and the dashboard is stale. No wheel is needed.
+
+It needs pyserial (`requirements-launcher.txt`), both ST-LINKs on USB and the
+private cloud files: `cloud/.env` with `DOMAIN`, plus `CLOUD_SSH` (your SSH
+alias for the mirror's host) and optionally `CLOUD_DOCKER` (for example
+`sudo -n docker`) for the mirror buttons, and `cloud/dashboard_login.txt`.
+It holds both ST-LINK serial ports while open, so close other serial
+terminals first; it finds N2 and N3 by asking each console for its node
+number. Closing the panel starts the mirror again if the panel stopped it.
+Log and crash reports: `logs/lab5/demo-panel/panel.log`.
+
 ### Pristine cold start (erases all three histories)
 
 ```sh

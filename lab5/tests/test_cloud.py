@@ -1,6 +1,7 @@
 import base64
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -9,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "cloud"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pi"))
 import fakeredis
 from werkzeug.security import generate_password_hash
-from app import create_app
+from app import EVENT_NAMES, create_app
 from uplink import Uplink
 
 TOKEN = "t" * 40
@@ -60,6 +61,40 @@ class CloudTests(unittest.TestCase):
         )
         self.client.post("/ingest/entry", headers=self.auth, json=self.entry(4))
         self.assertEqual(self.db.get("vehicle:missing_entries"), "2")
+
+    def test_state_names_events_and_summarises_the_last_replay(self):
+        # Live 1-2, then what the Pi missed (NOOP, NODE_1_DOWN, two events), then its live rejoin.
+        rows = [(3, False), (9, False), (0, True), (4, True), (22, True), (23, True), (3, False), (21, False)]
+        for i, (event, replayed) in enumerate(rows, 1):
+            self.client.post(
+                "/ingest/entry", headers=self.auth,
+                json=dict(index=i, term=2, event=event, global_us=i, replayed=replayed),
+            )
+        basic = {"Authorization": "Basic " + base64.b64encode(b"team:test-only").decode()}
+        state = self.client.get("/api/state", headers=basic).json
+        self.assertEqual(
+            state["last_replay"],
+            {"events": 2, "entries": 4, "first": 3, "last": 6, "truncated": False},
+        )
+        self.assertEqual(
+            [(e["event_name"], e["replayed"]) for e in state["entries"][3:5]],
+            [("NODE_1_DOWN", True), ("EVENT_N2", True)],
+        )
+
+    def test_state_reports_no_replay_and_a_run_cut_off_by_the_window(self):
+        basic = {"Authorization": "Basic " + base64.b64encode(b"team:test-only").decode()}
+        self.assertIsNone(self.client.get("/api/state", headers=basic).json["last_replay"])
+        for i in range(1, 103):
+            self.client.post("/ingest/entry", headers=self.auth, json=self.entry(i))
+        self.assertEqual(
+            self.client.get("/api/state", headers=basic).json["last_replay"],
+            {"events": 100, "entries": 100, "first": 3, "last": 102, "truncated": True},
+        )
+
+    def test_event_names_match_the_firmware(self):
+        source = (Path(__file__).resolve().parents[1] / "core" / "lab5.c").read_text()
+        table = source.split("names[] = {", 1)[1].split("}", 1)[0]
+        self.assertEqual(tuple(re.findall(r'"(\w+)"', table)), EVENT_NAMES)
 
     def test_heartbeat_ttl_and_last_snapshot(self):
         self.client.post("/ingest/heartbeat", headers=self.auth, json={"global_us": 42})

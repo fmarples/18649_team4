@@ -38,6 +38,10 @@ The existing proxy must terminate HTTPS for the hostname and forward to that por
 docker compose -p team4-lab5 exec redis redis-cli FLUSHDB
 ```
 
+### Demo panel settings
+
+`lab5/demo_panel.pyw` reads two more keys from the local `.env`; Compose ignores them. `CLOUD_SSH` is the SSH alias of the mirror's host, and `CLOUD_DOCKER` is the docker command there when it needs a prefix (default `docker`). Its Stop/Start mirror buttons run `<CLOUD_DOCKER> compose -p team4-lab5 stop|start app` over that alias.
+
 ## Current deployment
 
 November 17: Redis and the app run from `~/team4-lab5-cloud` on the VM as Compose project `team4-lab5`, using the proxied variant above on loopback port 8020 behind nginx with a Let's Encrypt certificate. Checked from outside the VM: HTTP redirects to HTTPS, a missing or wrong login returns 401, `/ingest/*` without the token returns 401, and ports 6379 and 8020 are closed. The Pi service was restarted with the uplink enabled; it uploaded entries 17740–18751 (the last 1,000 plus the restart's own) and the dashboard showed a current heartbeat with `pending` 0. The mirror reports a gap of 17,739 entries because it started after the history did.
@@ -45,5 +49,7 @@ November 17: Redis and the app run from `~/team4-lab5-cloud` on the VM as Compos
 The FL/RL offset on the dashboard is the November 18 direct scope reading with N3 leading term 644 (mean −250 µs, FL before RL; range −450 to 0), from `~/.config/team4-lab5/offsets.json` on the Pi. Update that file when a newer reading replaces it.
 
 November 18, after the second pristine start: the mirror was cleared and re-tested (backlog upload, identical content, live entry, 30 s app outage with resume, stale flag with the Pi service stopped, no late control loop on the Pi; see the checkoff matrix). Not done yet: the scope capture with the uplink on and off, and the physical Pi power-cycle demonstration. The first restart with the uplink wrote one extra N1 down/up pair right after rejoining, while the 1,000-entry backlog was uploading; whether the upload caused it was not determined.
+
+December 9: the dashboard's entry table now lists the newest entry first (`static/app.js`, deployed to the VM). Checked the same day with the Pi leading term 40: a `lab5 event` on N2 reached the mirror within a second; with the app container stopped (nginx 502), three events (903–905, one from each node) committed on the car and all were on the mirror within 2 s of the restart, no gap. A physical Pi power cycle then passed: N3 took over, three events committed with the Pi off arrived on the mirror flagged replayed, in order, followed by the live rejoin entries, with no gap (see the checkoff matrix). The held-event count read 0 at every poll, because the Pi catches up before its first heartbeat after returning. The dashboard therefore also prints `last_replay` from `/api/state`: the number of events in the newest run of replayed entries among the 100 shown ("Held during the last Pi outage, delivered as replayed: 3 events among 6 replayed entries (906–911)"). The table shows event names and a REPLAYED/live column with replayed rows highlighted; `EVENT_NAMES` in `app.py` is tested against `core/lab5.c`. The scope capture is still open.
 
 Sources: [Redis streams](https://redis.io/docs/latest/develop/data-types/streams/), [Flask production deployment](https://flask.palletsprojects.com/en/stable/deploying/), [Caddy](https://caddyserver.com/docs/).

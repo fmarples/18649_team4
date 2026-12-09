@@ -10,6 +10,38 @@ from werkzeug.security import check_password_hash
 from werkzeug.middleware.proxy_fix import ProxyFix
 import redis
 
+# Event names by number; must match l5_event_name() in core/lab5.c.
+EVENT_NAMES = (
+    ("NOOP", "COCKPIT_OK", "COCKPIT_ERROR")
+    + tuple(f"NODE_{n}_{s}" for n in (1, 2, 3) for s in ("UP", "DOWN"))
+    + tuple(f"CANLINK_{n}_{b}_{s}" for n in (1, 2, 3) for b in "AB" for s in ("UP", "DOWN"))
+    + ("EVENT_N1", "EVENT_N2", "EVENT_N3")
+)
+
+
+def last_replay(entries):
+    """Summarise the newest run of replayed entries in `entries` (oldest first).
+
+    That run is what the leader held for the Pi during its most recent absence.
+    The live held-event count cannot show it: the Pi is the only publisher and
+    has caught up before its first heartbeat after returning (December 9)."""
+    run = []
+    for row in reversed(entries):
+        if row["replayed"]:
+            run.append(row)
+        elif run:
+            break
+    if not run:
+        return None
+    return {
+        "events": sum(row["type"] == "EVENT" for row in run),
+        "entries": len(run),
+        "first": int(run[-1]["index"]),
+        "last": int(run[0]["index"]),
+        # The run reaches the oldest entry fetched, so it may have started earlier.
+        "truncated": run[-1] is entries[0] and int(entries[0]["index"]) > 1,
+    }
+
 
 def create_app(client=None, settings=None):
     app = Flask(__name__)
@@ -149,14 +181,22 @@ def create_app(client=None, settings=None):
     @app.get("/api/state")
     def state():
         snapshot = json.loads(db.get("vehicle:last_heartbeat") or "{}")
-        entries = [
-            {"stream_id": sid, **row}
-            for sid, row in reversed(db.xrevrange("vehicle:log", count=100))
-        ]
+        entries = []
+        for sid, row in reversed(db.xrevrange("vehicle:log", count=100)):
+            payload = json.loads(row["payload"])
+            entries.append(
+                {
+                    "stream_id": sid,
+                    **row,
+                    "event_name": EVENT_NAMES[payload["event"]],
+                    "replayed": payload["replayed"],
+                }
+            )
         return jsonify(
             heartbeat=snapshot,
             stale=not bool(db.exists("vehicle:heartbeat")),
             entries=entries,
+            last_replay=last_replay(entries),
             missing_entries=int(db.get("vehicle:missing_entries") or 0),
         )
 
