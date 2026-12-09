@@ -30,6 +30,38 @@ For the assembled board, PA3 samples the protected pack rail through the 100 kΩ
 
 The PCB-specific status frame uses CAN ID `0x350`. Bytes 0–3 contain the global sample timestamp in milliseconds and bytes 4–5 carry the Raft term, both little-endian. Byte 6 is zero for an inhibited drive or the permitted voltage in 10 mV steps above 10.5 V. Byte 7 is the catalog CRC. Rear checks the timestamp, term and clock state before enabling either bridge. Duplicate frames cannot extend the 100 ms freshness window. Normal operation on intact CAN buses works with the existing Pi software. If the Pi is the only bridge between front and rear during a two-cut test, it needs the updated shared library to forward this additional ID.
 
+## Pi GPIO on the fabricated board
+
+Select the `pcb` GPIO profile when the Pi is plugged into J70. J70 pin 36
+(BCM16) connects to SW70, which grounds the line when pressed. The PCB
+profile reads SW70 as an active-low input with its board pull-up. The original
+bench profile drives that same pin as PPS. Verify the running profile before
+pressing SW70. The other Pi markers, LEDs and clock signals keep their
+original assignments. The PCB profile has no electrical Pi PPS output.
+
+For a manual cockpit launch, add `--gpio-profile pcb` to the usual command.
+For the installed boot service, use `sudo systemctl edit team4-lab5-cockpit.service`
+on the Pi and add these two lines in the editable override area:
+
+```ini
+[Service]
+Environment=LAB5_GPIO_PROFILE=pcb
+```
+
+Save the override, restart the service with the car stationary, and read a
+fresh status line:
+
+```sh
+sudo systemctl restart team4-lab5-cockpit.service
+timeout 6s tail -n 0 -F "$HOME/.local/state/team4-lab5/service.log" | grep -m1 -o '"gpio_profile": "[^"]*"'
+```
+
+Look for `"gpio_profile": "pcb"`. Restarting briefly interrupts N1. A single
+press of SW70 latches the same cockpit fault as wheel button A. Release it
+and press again within 500 ms to clear. Holding it counts once, and a button
+held during startup must be released before the first press. On a separate
+Nucleo bench, select `bench` to restore Pi PPS on BCM16.
+
 ## December 9 hardware check
 
 We programmed and verified the front commissioning image on U50 through J501. After software reset, two SWD reads showed the scheduler tick increasing, the PLL running from the internal oscillator, both local CAN controllers initialized, and the steering output low with a zero timer compare value. The servo and motor loads were disconnected. At this stage we had only checked startup.

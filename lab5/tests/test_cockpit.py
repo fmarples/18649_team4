@@ -10,8 +10,9 @@ from queue import Queue
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pi"))
-from cockpit5 import Cockpit5, Lab5NoGpio, LEADER, SYNC
+from cockpit5 import Cockpit5, Lab5NoGpio, Lab5PiGpio, LEADER, SYNC, PPS, REF_RX
 from vehicle.cockpit import EventLog, run
+from vehicle.pi_gpio import PINS
 from native import Agent
 from vehicle.can_protocol import valid
 import can
@@ -23,6 +24,41 @@ class Bus:
 
     def send(self, msg, **kwargs):
         self.sent.append(msg)
+
+
+class PiGpioProfileTests(unittest.TestCase):
+    def test_pcb_button_never_driven_and_bench_keeps_all_probes(self):
+        direction = SimpleNamespace(INPUT="in", OUTPUT="out")
+        value = SimpleNamespace(ACTIVE=1, INACTIVE=0)
+        lines = Mock()
+        gpiod = SimpleNamespace(LineSettings=dict, request_lines=Mock(return_value=lines))
+        with patch.dict(sys.modules, {"gpiod": gpiod,
+                                     "gpiod.line": SimpleNamespace(Direction=direction, Value=value)}):
+            pcb = Lab5PiGpio(profile="pcb")
+            pins = gpiod.request_lines.call_args.kwargs["config"]
+            self.assertEqual(pins[PPS], {"direction": "in", "active_low": True})
+            outputs = PINS + (LEADER, SYNC, REF_RX)
+            self.assertEqual(pins[outputs], {"direction": "out", "output_value": 0})
+            lines.get_value.side_effect = [1, 0, 1, 1, 0, 1]
+            # Held at boot, release, press and hold, release and press again.
+            self.assertEqual([pcb.poll_test_press(t / 100) for t in range(6)],
+                             [False, False, True, False, False, True])
+            pcb.consensus(True, True, True)
+            pcb.ref_rx()
+            self.assertEqual([c.args[0] for c in lines.set_value.call_args_list],
+                             [LEADER, SYNC, REF_RX])
+            pcb.close()
+            self.assertEqual(set(lines.set_values.call_args.args[0]), set(outputs))
+
+            lines.reset_mock()
+            bench = Lab5PiGpio()
+            pins = gpiod.request_lines.call_args.kwargs["config"]
+            self.assertEqual(list(pins), [PINS + (PPS, LEADER, SYNC, REF_RX)])
+            bench.consensus(False, False, True)
+            lines.set_value.assert_called_once_with(PPS, 1)
+            self.assertFalse(bench.poll_test_press(1))
+            lines.get_value.assert_not_called()
+            bench.close()
 
 
 class CockpitTests(unittest.TestCase):
@@ -141,6 +177,19 @@ class CockpitTests(unittest.TestCase):
         self.step(5)
         self.drop_pi(9001)                         # the NODE_1_DOWN committed while silent
         self.assertTrue(self.app.announced)
+
+    def test_pcb_press_uses_shared_n1_fault_gesture_without_wheel_packets(self):
+        self.gpio.poll_test_press = Mock(return_value=True)
+        self.app.tick(0.1)
+        self.assertTrue(self.app.hb_silenced)
+        self.app.tick(0.12)   # contact chatter, too early to clear
+        self.assertTrue(self.app.hb_silenced)
+        self.app.tick(0.25)   # second deliberate press, inside 500 ms
+        self.assertFalse(self.app.hb_silenced)
+        self.assertFalse(self.app.monitor.latched)
+        self.gpio.poll_test_press = Mock(return_value=False)
+        self.app._test_button(1, 0.81)  # wheel A still works independently
+        self.assertTrue(self.app.hb_silenced)
 
     def test_proxy_off_stays_error_but_pi_is_time_leader(self):
         self.step(500)

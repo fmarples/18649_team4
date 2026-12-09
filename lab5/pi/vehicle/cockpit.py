@@ -239,8 +239,10 @@ class Cockpit:
     def _test_button(self, buttons, now):
         pressed = buttons & TEST_BUTTON and not self.previous_buttons & TEST_BUTTON
         self.previous_buttons = buttons
-        if not pressed:
-            return
+        if pressed:
+            self._test_press(now)
+
+    def _test_press(self, now):
         # Measured from the previous raw press, so chatter never adds up to a second press.
         same_press = (
             self.last_test_edge is not None

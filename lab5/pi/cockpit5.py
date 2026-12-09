@@ -34,6 +34,7 @@ from can_outbox import CanOutbox
 
 PPS, LEADER, SYNC, REF_RX = 16, 20, 21, 26
 NEW_PINS = (PPS, LEADER, SYNC, REF_RX)
+PCB_SELFTEST = 16  # J70 pin 36, SW70 to ground with external pull-up R700
 YIELD = getattr(os, "sched_yield", lambda: None)
 # A restarted Pi replays its whole history and competes with boot work; ticks
 # then overrun the peers' 66 ms liveness window and NODE_1 flaps into the log.
@@ -74,6 +75,8 @@ def priority_socket(channel):
 
 
 class Lab5NoGpio(NoGpio):
+    profile = "off"
+
     def __init__(self):
         super().__init__()
         self.levels.update(dict.fromkeys(NEW_PINS, False))
@@ -86,33 +89,44 @@ class Lab5NoGpio(NoGpio):
     def ref_rx(self):
         self._set(REF_RX, not self.levels[REF_RX])
 
+    def poll_test_press(self, now):
+        return False
+
 
 class Lab5PiGpio(Lab5NoGpio):
-    def __init__(self, chip="/dev/gpiochip0"):
+    def __init__(self, chip="/dev/gpiochip0", profile="bench"):
         Lab5NoGpio.__init__(self)
         import gpiod
         from gpiod.line import Direction, Value
 
+        self.profile = profile
+        self._outputs = PINS + ((LEADER, SYNC, REF_RX) if profile == "pcb" else NEW_PINS)
+        config = {
+            self._outputs: gpiod.LineSettings(direction=Direction.OUTPUT, output_value=Value.INACTIVE)
+        }
+        if profile == "pcb":
+            config[PCB_SELFTEST] = gpiod.LineSettings(direction=Direction.INPUT, active_low=True)
+            self._next_poll = 0
+            self._button_down = None
         self._value = Value
-        self._request = gpiod.request_lines(
-            chip,
-            consumer="lab5-cockpit",
-            config={
-                PINS
-                + NEW_PINS: gpiod.LineSettings(
-                    direction=Direction.OUTPUT, output_value=Value.INACTIVE
-                )
-            },
-        )
+        self._request = gpiod.request_lines(chip, consumer="lab5-cockpit", config=config)
 
     def _write(self, pin, active):
-        PiGpio._write(self, pin, active)
+        if pin in self._outputs:
+            PiGpio._write(self, pin, active)
+
+    def poll_test_press(self, now):
+        if self.profile != "pcb" or now < self._next_poll:
+            return False
+        self._next_poll = now + 0.005
+        down = self._request.get_value(PCB_SELFTEST) == self._value.ACTIVE
+        pressed = self._button_down is False and down  # a held button at boot is not a press
+        self._button_down = down
+        return pressed
 
     def close(self):
         try:
-            self._request.set_values(
-                {pin: self._value.INACTIVE for pin in PINS + NEW_PINS}
-            )
+            self._request.set_values({pin: self._value.INACTIVE for pin in self._outputs})
         finally:
             self._request.release()
 
@@ -268,6 +282,8 @@ class Cockpit5(Cockpit):
     def tick(self, now):
         tick_started = time.monotonic()
         raw = self.raw_us(now)
+        if self.gpio.poll_test_press(now):
+            self._test_press(now)
         for _ in range(1024):
             try:
                 msg, bus, received = self.rx.get_nowait()
@@ -431,6 +447,7 @@ class Cockpit5(Cockpit):
 
     def status(self):
         data = json.loads(super().status()[7:])
+        data["gpio_profile"] = self.gpio.profile
         data["raft"] = self.agent.status
         data["clock"] = self.agent_health
         data["announced"] = self.announced
@@ -461,6 +478,8 @@ def main(argv=None):
     ap.add_argument("--sender")
     ap.add_argument("--no-gpio", action="store_true")
     ap.add_argument("--gpiochip", default="/dev/gpiochip0")
+    ap.add_argument("--gpio-profile", choices=("bench", "pcb"),
+                    help="Pi GPIO wiring (default: LAB5_GPIO_PROFILE or bench)")
     ap.add_argument("--fifo", type=int)
     ap.add_argument(
         "--cloud-url",
@@ -478,6 +497,9 @@ def main(argv=None):
         "--state-dir", type=Path, default=Path.home() / ".local/state/team4-lab5"
     )
     args = ap.parse_args(argv)
+    profile = args.gpio_profile or os.environ.get("LAB5_GPIO_PROFILE", "bench")
+    if profile not in ("bench", "pcb"):
+        ap.error("LAB5_GPIO_PROFILE must be 'bench' or 'pcb'")
     config = load()
     args.state_dir.mkdir(parents=True, exist_ok=True)
     # OS file lock prevents two processes from voting as N1 or modifying its log.
@@ -511,7 +533,7 @@ def main(argv=None):
         for row in ledger.rows()[-1000:]:
             uplink.submit(row)
     offsets = json.loads(args.offsets_json.read_text()) if args.offsets_json else None
-    gpio = Lab5NoGpio() if args.no_gpio else Lab5PiGpio(args.gpiochip)
+    gpio = Lab5NoGpio() if args.no_gpio else Lab5PiGpio(args.gpiochip, profile)
     buses = [
         can.Bus(interface="socketcan", channel=x) for x in (args.bus_a, args.bus_b)
     ]
