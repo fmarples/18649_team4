@@ -28,6 +28,11 @@ K_MUTEX_DEFINE(raft_lock);
 static struct k_spinlock blink_snap_lock;
 static struct l5_clock blink_clock;
 static unsigned blink_hazard_hz = 2;
+#define PCB_BATTERY (DT_NODE_HAS_PROP(DT_PATH(zephyr_user), team4_pcb_front) || \
+                     DT_NODE_HAS_PROP(DT_PATH(zephyr_user), team4_pcb_rear))
+#if PCB_BATTERY
+static uint64_t battery_sync_until_ms;
+#endif
 void lab5_console_print(const char *format, ...) {
     va_list args;
     va_start(args, format);
@@ -178,10 +183,24 @@ void lab5_pps_set(bool on) {
         gpio_pin_set_dt(&pps, on);
 }
 static void publish_blink(void) {
-    unsigned hz = l5_agent_hazard_hz(&agent, lab5_raw_us());
+    uint64_t raw = lab5_raw_us();
+    unsigned hz = l5_agent_hazard_hz(&agent, raw);
+#if PCB_BATTERY
+    /* Each follower must be within half the 1 ms inter-node skew budget. */
+    bool leader = raft.role == L5_LEADER;
+    bool aligned = leader || (net_clock.have_pair && net_clock.last_error >= -500 &&
+                              net_clock.last_error <= 500);
+    bool qualified = net_clock.synced && net_clock.term == raft.term &&
+                     net_clock.leader == raft.leader && aligned && l5_agent_synced(&agent, raw);
+    /* Followers expire from the most recent REF; expire a stalled publisher too. */
+    uint64_t until_ms = qualified ? (leader ? raw / 1000U : agent.last_ref) + 60U : 0;
+#endif
     k_spinlock_key_t key = k_spin_lock(&blink_snap_lock);
     blink_clock = net_clock;
     blink_hazard_hz = hz;
+#if PCB_BATTERY
+    battery_sync_until_ms = until_ms;
+#endif
     k_spin_unlock(&blink_snap_lock, key);
 }
 /* Global time for lamp phase, plus the current hazard rate, without raft_lock.
@@ -229,6 +248,22 @@ uint64_t lab5_global_us(void) {
     return t;
 }
 uint64_t global_gettime(void) { return lab5_global_us(); }
+#if PCB_BATTERY
+/* The motor deadline cannot wait behind flash I/O. Read the protocol snapshot
+ * that already drives the lamp phase. Pair uptime and raw time in that copy. */
+bool lab5_battery_clock(uint32_t *global_ms, uint16_t *term, int64_t *local_ms) {
+    k_spinlock_key_t key = k_spin_lock(&blink_snap_lock);
+    struct l5_clock clock = blink_clock;
+    uint64_t until_ms = battery_sync_until_ms;
+    uint64_t raw = lab5_raw_us();
+    *local_ms = k_uptime_get();
+    k_spin_unlock(&blink_snap_lock, key);
+    *term = clock.term;
+    *global_ms = (uint32_t)(l5_global(&clock, raw) / 1000U);
+    return raw / 1000U < until_ms;
+}
+#endif
+
 bool lab5_error(void) {
     k_mutex_lock(&raft_lock, K_FOREVER);
     bool e = l5_agent_error(&agent, lab5_raw_us());

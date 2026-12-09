@@ -163,6 +163,28 @@ class RoutingMatrixTests(unittest.TestCase):
         finally:
             net.close()
 
+    def test_pcb_battery_permit_crosses_pi_bridge_in_both_directions(self):
+        for front_bus in (0, 1):
+            with self.subTest(front_bus=front_bus):
+                rear_bus = 1 - front_bus
+                net = Network()
+                try:
+                    net.run(500)
+                    net.links -= {(2, rear_bus), (3, front_bus)}
+                    net.run(600)
+                    body = (net.now // 1000).to_bytes(4, "little") + bytes([1, 0, 150])
+                    data = body + bytes([crc(body)])
+                    bridge = net.nodes[1]
+                    self.assertTrue(bridge.receive_can(front_bus, 0x350, data, net.now))
+                    self.assertTrue(bridge.receive_can(front_bus, 0x350, data, net.now))
+                    bad = data[:-1] + bytes([data[-1] ^ 1])
+                    self.assertTrue(bridge.receive_can(front_bus, 0x350, bad, net.now))
+                    net.run(10)
+                    permits = [row[1:] for row in net.received if row[3] == 0x350]
+                    self.assertEqual(permits, [(3, rear_bus, 0x350, data)])
+                finally:
+                    net.close()
+
     def test_invalid_fault_reporter_never_indexes_or_relays_as_a_node(self):
         net = Network()
         try:

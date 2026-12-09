@@ -9,3 +9,15 @@
 		pwms = <&team4_pwm1 2 PWM_MSEC(20) PWM_POLARITY_NORMAL>;
 	};
 };
+
+/* U50 PA3 measures the protected pack through the 100k/10k divider.
+ * PCLK2 = 84 MHz; /4 keeps the ADC at the board's 21 MHz sampling limit.
+ * The die's internal reference on ADC1 channel 17 needs no GPIO pin.
+ */
+&adc1 {
+	status = "okay";
+	pinctrl-0 = <&adc1_in3_pa3>;
+	pinctrl-names = "default";
+	st,adc-clock-source = "SYNC";
+	st,adc-prescaler = <4>;
+};

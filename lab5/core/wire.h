@@ -2,6 +2,7 @@
 #define LAB5_WIRE_H
 #include "lab5.h"
 #define L5_REF_BASE 0x080U
+#define PCB_PERMIT_CAN_ID 0x350U /* N2 battery permit for the physical PCB */
 #define L5_RPC_BASE 0x400U
 struct l5_packet {
     uint16_t id;

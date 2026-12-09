@@ -41,7 +41,7 @@ static uint8_t source(const struct l5_packet *p) {
         return p->id - 0x100 + 1;
     if (p->id == 0x010 || p->id == 0x200)
         return 1;
-    if (p->id == 0x300)
+    if (p->id == 0x300 || p->id == PCB_PERMIT_CAN_ID)
         return 2;
     if (p->id == 0x020)
         return p->data[3];
@@ -108,7 +108,7 @@ bool l5_agent_receive(struct l5_agent *a, unsigned bus, const struct l5_packet *
         return true;
     uint64_t ms = raw / 1000;
     if (l5_crc(p->data, 7) != p->data[7])
-        return p->id >= 0x400 || (p->id >= 0x80 && p->id < 0x100) ||
+        return p->id == PCB_PERMIT_CAN_ID || p->id >= 0x400 || (p->id >= 0x80 && p->id < 0x100) ||
                (p->id >= 0x110 && p->id <= 0x113);
     if (p->id >= 0x111 && p->id <= 0x113) {
         uint8_t n = p->id - 0x110;
@@ -159,7 +159,9 @@ bool l5_agent_receive(struct l5_agent *a, unsigned bus, const struct l5_packet *
             l5_receive(a->raft, &m, ms);
         return true;
     }
-    return false;
+    /* The physical rear handles the permit before generic dispatch. The other
+     * nodes only bridge it; it must not enter the legacy deduplication table. */
+    return p->id == PCB_PERMIT_CAN_ID;
 }
 static void observe_graph(struct l5_agent *a, uint64_t ms) {
     bool alive[4] = {0};

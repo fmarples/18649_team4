@@ -8,6 +8,7 @@ int lab5_runtime_init(unsigned id, void (*send)(unsigned, const struct can_frame
 bool lab5_runtime_receive(unsigned bus, const struct can_frame *, uint64_t raw_us);
 uint64_t lab5_raw_us(void);
 uint64_t lab5_global_us(void);
+bool lab5_battery_clock(uint32_t *global_ms, uint16_t *term, int64_t *local_ms);
 /* Part 6.3: drift-adjusted global time in microseconds. */
 uint64_t global_gettime(void);
 uint64_t lab5_blink_time(unsigned *hazard_hz);

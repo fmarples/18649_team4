@@ -24,9 +24,9 @@ config LAB3_SWAP_CAN_AB
       physical bus the other nodes call B. Test points, DEG LEDs and
       heartbeat health bits then follow the physical bus labels.
 
-config LAB6_PCB_STEERING
-    bool "Enable steering servo on the Team 4 front PCB"
-    depends on LAB3_ZONE_N2
-    help
-      Drive physical PA9 only while valid steering commands are fresh and the
-      network is healthy. Leave disabled for the first PCB commissioning flash.
+# The comma in the devicetree path is a literal, not an argument separator.
+TEAM4_USER_NODE := /zephyr,user
+
+config LAB6_PCB_BATTERY_MONITOR
+    def_bool $(dt_node_bool_prop,$(TEAM4_USER_NODE),team4-pcb-front)
+    select ADC

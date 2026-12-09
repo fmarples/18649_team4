@@ -14,8 +14,17 @@ set(baseline "${team_root}/lab3_wcet_baseline/lab3_wcet_baseline/stm32_zephyr/sr
 target_sources(app PRIVATE src/main.c src/can_protocol.c src/frame_history.c
     src/zone_state.c src/timing_trace.c "${baseline}/timing_stats.c" "${baseline}/timing_probe.c")
 target_include_directories(app PRIVATE src "${baseline}")
+dt_prop(pcb_rear PATH "/zephyr,user" PROPERTY team4-pcb-rear)
+if(CONFIG_LAB6_PCB_BATTERY_MONITOR OR pcb_rear)
+    target_sources(app PRIVATE src/pcb_permit.c)
+endif()
+if(CONFIG_LAB6_PCB_BATTERY_MONITOR)
+    target_sources(app PRIVATE src/battery_guard.c src/pcb_battery.c)
+elseif(pcb_rear)
+    target_sources(app PRIVATE src/pcb_rear.c)
+endif()
 if(CONFIG_LAB3_ZONE_N3)
-    # Lab 2 PID calculation on synthetic samples; no encoder or motor driver.
+    # Lab 2 PID timing workload uses synthetic encoder samples.
     set(lab2_pid "${team_root}/bringup/motor_test/src")
     target_sources(app PRIVATE "${baseline}/pid_measurement.c" "${lab2_pid}/velocity_control.c")
     target_include_directories(app PRIVATE "${lab2_pid}")
